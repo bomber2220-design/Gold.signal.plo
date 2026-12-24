@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>GOLD SIGNAL PRO</title>
-
+<link rel="manifest" href="manifest.json">
 <style>
 body{
   background:#0b0f14;
@@ -12,236 +12,321 @@ body{
   font-family:sans-serif;
   text-align:center;
   padding:20px;
+  margin:0;
 }
+h1{font-size:28px;letter-spacing:1px}
 .box{
   border:1px solid gold;
   border-radius:12px;
   padding:20px;
   margin:15px 0;
 }
-.price{font-size:32px}
+.price{font-size:32px;font-weight:bold}
+.big{font-size:24px;font-weight:bold}
 .up{color:#00e5a0}
 .down{color:#ff3860}
 button{
-  padding:12px 20px;
+  padding:12px 28px;
   background:gold;
   border:none;
   border-radius:8px;
   font-weight:bold;
+  font-size:16px;
 }
 input{
-  padding:10px;
+  padding:12px;
   margin:5px;
   width:80%;
+  max-width:420px;
   border-radius:6px;
   border:none;
+  font-size:16px;
+  box-sizing:border-box;
 }
+.note{color:#b8c0cc;font-size:13px;line-height:1.6}
+#status{color:#b8c0cc;font-size:13px;min-height:18px}
+.tf-row{display:flex;justify-content:space-between;max-width:320px;margin:6px auto;font-size:18px}
 </style>
 </head>
-
 <body>
 
 <h1>GOLD SIGNAL PRO</h1>
+<div id="status">データ取得中…</div>
 
 <div class="box">
-  <div>現在価格</div>
+  <div>現在価格（参考）</div>
   <div id="price" class="price">--</div>
+  <div class="note">金スポット価格で補正した参考値です。XMの価格とずれる場合があります。</div>
 </div>
 
 <div class="box">
-  <div>トレンド</div>
-  <div id="trend">--</div>
+  <div>トレンド（5分足 EMA20 / EMA50）</div>
+  <div id="trend" class="big">--</div>
+  <div id="ema" class="note"></div>
 </div>
 
 <div class="box">
   <div>シグナル</div>
-  <div id="signal">--</div>
+  <div id="signal" class="big">--</div>
+  <div id="rsi" class="note"></div>
 </div>
 
 <div class="box">
   <div id="tp">TP: --</div>
   <div id="sl">SL: --</div>
   <div id="lot">Lot: --</div>
+  <div id="atr" class="note"></div>
 </div>
 
 <div class="box">
   <div>時間足トレンド</div>
-  <div id="summary"></div>
+  <div id="summary" class="big"></div>
   <div id="tf"></div>
 </div>
 
 <div class="box">
-  <input id="key" placeholder="APIキー">
-  <input id="balance" placeholder="口座残高 (例:100000)">
-  <button onclick="start()">開始</button>
+  <input id="balance" type="number" inputmode="numeric" placeholder="口座残高 (例:100000)">
+  <br>
+  <button onclick="refresh()">更新</button>
+  <div class="note">
+    APIキー入力は不要です。開くと自動で取得し、60秒ごとに更新します。<br>
+    ロットは残高の1%リスク、SL幅＝ATR、ドル円換算込みの目安です。<br>
+    エントリー前に必ずXMの価格とチャートで確認してください。
+  </div>
 </div>
 
 <script>
+"use strict";
 
-let API_KEY="";
-let BALANCE=100000;
+// APIキー不要の公開データだけを使う。
+// ローソク足: Coinbase PAXG-USD（金連動トークン）
+// 現在価格の補正: gold-api.com の金スポット XAU
+// ドル円: frankfurter.app（取れなければ160円で計算）
+const COINBASE = "https://api.exchange.coinbase.com/products/PAXG-USD/candles";
+const SPOT_URL = "https://api.gold-api.com/price/XAU";
+const FX_URL = "https://api.frankfurter.app/latest?from=USD&to=JPY";
 
-// =====================
-// スタート
-// =====================
-function start(){
-  API_KEY = document.getElementById("key").value;
-  BALANCE = parseFloat(document.getElementById("balance").value) || 100000;
+let timer = null;
 
-  if(!API_KEY){
-    alert("APIキー入れて");
-    return;
-  }
-
-  fetchData();
-  setInterval(fetchData,60000);
+function setStatus(text){
+  document.getElementById("status").textContent = text;
 }
 
-// =====================
-// データ取得
-// =====================
-async function fetchData(){
-
-  let url = `https://api.twelvedata.com/time_series?symbol=XAU/USD&interval=5min&outputsize=50&apikey=${API_KEY}`;
-
-  let r = await fetch(url);
-  let d = await r.json();
-
-  if(!d.values) return;
-
-  let candles = d.values.reverse();
-  let closes = candles.map(v=>parseFloat(v.close));
-
-  let price = closes[closes.length-1];
-  document.getElementById("price").textContent = price.toFixed(2);
-
-  let e20 = ema(closes,20);
-  let e50 = ema(closes,50);
-
-  let trend = e20>e50?"上昇":"下降";
-  let signal = e20>e50?"BUY":"SELL";
-
-  document.getElementById("trend").textContent = trend;
-  document.getElementById("signal").textContent = signal;
-
-  // ===== ATR =====
-  let atr = calcATR(candles,14);
-
-  // ===== TP / SL =====
-  let tp = signal=="BUY"?price + atr*2 : price - atr*2;
-  let sl = signal=="BUY"?price - atr   : price + atr;
-
-  // ===== ロット計算（1%リスク）=====
-  let risk = BALANCE * 0.01;
-  let lot = risk / atr;
-
-  document.getElementById("tp").textContent = "TP: "+tp.toFixed(2);
-  document.getElementById("sl").textContent = "SL: "+sl.toFixed(2);
-  document.getElementById("lot").textContent = "Lot: "+lot.toFixed(2);
-
-  renderTF();
-}
-
-// =====================
-// EMA
-// =====================
-function ema(arr,p){
-  let k=2/(p+1);
-  let e=arr[0];
-  for(let i=1;i<arr.length;i++){
-    e=arr[i]*k+e*(1-k);
+function ema(arr, period){
+  const k = 2 / (period + 1);
+  let e = arr[0];
+  for(let i = 1; i < arr.length; i++){
+    e = arr[i] * k + e * (1 - k);
   }
   return e;
 }
 
-// =====================
-// ATR
-// =====================
-function calcATR(data,period=14){
-
-  if(data.length < period+1) return 10;
-
-  let trs = [];
-
-  for(let i=1;i<data.length;i++){
-    let high = parseFloat(data[i].high);
-    let low  = parseFloat(data[i].low);
-    let prevClose = parseFloat(data[i-1].close);
-
-    let tr = Math.max(
+function calcATR(candles, period){
+  period = period || 14;
+  if(candles.length < period + 1) return 0;
+  const trs = [];
+  for(let i = 1; i < candles.length; i++){
+    const high = candles[i].high;
+    const low = candles[i].low;
+    const prevClose = candles[i - 1].close;
+    trs.push(Math.max(
       high - low,
       Math.abs(high - prevClose),
       Math.abs(low - prevClose)
-    );
-
-    trs.push(tr);
+    ));
   }
-
-  let atr = trs.slice(-period).reduce((a,b)=>a+b,0)/period;
-  return atr;
+  const last = trs.slice(-period);
+  return last.reduce((a, b) => a + b, 0) / last.length;
 }
 
-// =====================
-// 時間足
-// =====================
-async function getTF(interval){
+function calcRSI(closes, period){
+  period = period || 14;
+  if(closes.length < period + 1) return null;
+  let gains = 0;
+  let losses = 0;
+  for(let i = closes.length - period; i < closes.length; i++){
+    const diff = closes[i] - closes[i - 1];
+    if(diff >= 0) gains += diff;
+    else losses -= diff;
+  }
+  if(losses === 0) return 100;
+  const rs = (gains / period) / (losses / period);
+  return 100 - (100 / (1 + rs));
+}
 
-  let url = `https://api.twelvedata.com/time_series?symbol=XAU/USD&interval=${interval}&outputsize=50&apikey=${API_KEY}`;
+// Coinbaseの足は [時刻, 安値, 高値, 始値, 終値, 出来高] で新しい順。
+async function fetchCandles(granularity){
+  const r = await fetch(COINBASE + "?granularity=" + granularity);
+  if(!r.ok) throw new Error("candles " + r.status);
+  const rows = await r.json();
+  if(!Array.isArray(rows) || rows.length < 55) throw new Error("candles short");
+  return rows.slice().reverse().map(row => ({
+    time: row[0],
+    low: row[1],
+    high: row[2],
+    open: row[3],
+    close: row[4]
+  }));
+}
 
-  let r = await fetch(url);
-  let d = await r.json();
+// 小さい足をまとめて大きい足を作る（15分×2=30分、1時間×4=4時間）。
+function aggregate(candles, group){
+  const out = [];
+  const start = candles.length % group;
+  for(let i = start; i + group <= candles.length; i += group){
+    const chunk = candles.slice(i, i + group);
+    out.push({
+      time: chunk[0].time,
+      open: chunk[0].open,
+      high: Math.max.apply(null, chunk.map(c => c.high)),
+      low: Math.min.apply(null, chunk.map(c => c.low)),
+      close: chunk[chunk.length - 1].close
+    });
+  }
+  return out;
+}
 
-  if(!d.values) return "wait";
-
-  let arr = d.values.map(v=>parseFloat(v.close)).reverse();
-
-  let e20 = ema(arr,20);
-  let e50 = ema(arr,50);
-
-  if(e20>e50) return "up";
-  if(e20<e50) return "down";
+function trendOf(candles){
+  const closes = candles.map(c => c.close);
+  if(closes.length < 50) return "wait";
+  const e20 = ema(closes, 20);
+  const e50 = ema(closes, 50);
+  if(e20 > e50) return "up";
+  if(e20 < e50) return "down";
   return "wait";
 }
 
-// =====================
-// 時間足表示
-// =====================
-async function renderTF(){
-
-  let list = [
-    {n:"5分",v:"5min"},
-    {n:"15分",v:"15min"},
-    {n:"30分",v:"30min"},
-    {n:"1時間",v:"1h"},
-    {n:"4時間",v:"4h"}
-  ];
-
-  let res=[];
-
-  for(let t of list){
-    let d = await getTF(t.v);
-    res.push({n:t.n,d});
+async function fetchSpot(){
+  try{
+    const r = await fetch(SPOT_URL);
+    if(!r.ok) return null;
+    const d = await r.json();
+    return typeof d.price === "number" ? d.price : null;
+  }catch(e){
+    return null;
   }
-
-  let shortUp = res.slice(0,3).filter(r=>r.d=="up").length;
-  let longDown = res.slice(3).filter(r=>r.d=="down").length;
-
-  let summary = (shortUp>=2?"短期↑":"短期↓")+" / "+(longDown>=1?"長期↓":"長期↑");
-
-  document.getElementById("summary").innerHTML = summary;
-
-  let html="";
-
-  res.forEach(r=>{
-    let a = r.d=="up"?"↑":r.d=="down"?"↓":"-";
-    let c = r.d=="up"?"up":"down";
-    html+=`<div class="${c}">${r.n} ${a}</div>`;
-  });
-
-  document.getElementById("tf").innerHTML = html;
 }
 
-</script>
+async function fetchUsdJpy(){
+  try{
+    const r = await fetch(FX_URL);
+    if(!r.ok) return 160;
+    const d = await r.json();
+    const v = d && d.rates && d.rates.JPY;
+    return typeof v === "number" && v > 0 ? v : 160;
+  }catch(e){
+    return 160;
+  }
+}
 
+async function refresh(){
+  const balanceInput = document.getElementById("balance");
+  const balance = parseFloat(balanceInput.value) || 100000;
+  try{ localStorage.setItem("gsp_balance", String(balance)); }catch(e){}
+
+  setStatus("データ取得中…");
+  try{
+    const results = await Promise.all([
+      fetchCandles(300),    // 5分
+      fetchCandles(900),    // 15分
+      fetchCandles(3600),   // 1時間
+      fetchSpot(),
+      fetchUsdJpy()
+    ]);
+    const c5 = results[0];
+    const c15 = results[1];
+    const c60 = results[2];
+    const spot = results[3];
+    const usdJpy = results[4];
+
+    const closes = c5.map(c => c.close);
+    const tokenPrice = closes[closes.length - 1];
+    // トークン価格と金スポットの差を補正して、表示価格をスポットへ寄せる。
+    const offset = spot !== null ? spot - tokenPrice : 0;
+    const price = tokenPrice + offset;
+
+    const e20 = ema(closes, 20);
+    const e50 = ema(closes, 50);
+    const isUp = e20 > e50;
+    const trend = isUp ? "上昇" : "下降";
+    const signal = isUp ? "BUY" : "SELL";
+    const atr = calcATR(c5, 14);
+    const rsi = calcRSI(closes, 14);
+
+    const priceEl = document.getElementById("price");
+    priceEl.textContent = price.toFixed(2);
+    priceEl.className = "price " + (isUp ? "up" : "down");
+
+    const trendEl = document.getElementById("trend");
+    trendEl.textContent = trend;
+    trendEl.className = "big " + (isUp ? "up" : "down");
+    document.getElementById("ema").textContent =
+      "EMA20 " + (e20 + offset).toFixed(2) + " / EMA50 " + (e50 + offset).toFixed(2);
+
+    const signalEl = document.getElementById("signal");
+    signalEl.textContent = signal;
+    signalEl.className = "big " + (isUp ? "up" : "down");
+    document.getElementById("rsi").textContent =
+      rsi === null ? "" : "RSI(14) " + rsi.toFixed(1);
+
+    const tp = isUp ? price + atr * 2 : price - atr * 2;
+    const sl = isUp ? price - atr : price + atr;
+    document.getElementById("tp").textContent = "TP: " + tp.toFixed(2);
+    document.getElementById("sl").textContent = "SL: " + sl.toFixed(2);
+    document.getElementById("atr").textContent =
+      "ATR(14) $" + atr.toFixed(2) + " / ドル円 " + usdJpy.toFixed(2) + "円で計算";
+
+    // 1%リスク。Goldは1.00ロット=100オンスなので、
+    // 損失(円) = ロット × 100 × SL幅($) × ドル円。
+    let lotText = "Lot: --";
+    if(atr > 0){
+      const riskYen = balance * 0.01;
+      const lot = riskYen / (atr * 100 * usdJpy);
+      const floored = Math.floor(lot * 100) / 100;
+      lotText = floored >= 0.01
+        ? "Lot: " + floored.toFixed(2) + "（1%リスク目安）"
+        : "Lot: 0.01未満（1%リスクでは見送り目安）";
+    }
+    document.getElementById("lot").textContent = lotText;
+
+    const list = [
+      { n: "5分", d: trendOf(c5) },
+      { n: "15分", d: trendOf(c15) },
+      { n: "30分", d: trendOf(aggregate(c15, 2)) },
+      { n: "1時間", d: trendOf(c60) },
+      { n: "4時間", d: trendOf(aggregate(c60, 4)) }
+    ];
+    const shortUp = list.slice(0, 3).filter(r => r.d === "up").length;
+    const longDown = list.slice(3).filter(r => r.d === "down").length;
+    document.getElementById("summary").textContent =
+      (shortUp >= 2 ? "短期↑" : "短期↓") + " / " + (longDown >= 1 ? "長期↓" : "長期↑");
+
+    document.getElementById("tf").innerHTML = list.map(r => {
+      const arrow = r.d === "up" ? "↑" : r.d === "down" ? "↓" : "-";
+      const cls = r.d === "up" ? "up" : "down";
+      return '<div class="tf-row"><span>' + r.n + '</span><span class="' + cls + '">' + arrow + "</span></div>";
+    }).join("");
+
+    const now = new Date();
+    setStatus("最終更新 " + now.toLocaleTimeString("ja-JP") + "（60秒ごとに自動更新）");
+  }catch(e){
+    setStatus("データ取得に失敗しました。通信を確認して「更新」を押してください。");
+  }
+}
+
+(function init(){
+  try{
+    const saved = localStorage.getItem("gsp_balance");
+    if(saved) document.getElementById("balance").value = saved;
+    // 旧版で保存されたAPIキーが残っていれば消しておく。
+    localStorage.removeItem("apiKey");
+    localStorage.removeItem("API_KEY");
+    localStorage.removeItem("twelvedata_api_key");
+  }catch(e){}
+  refresh();
+  if(timer) clearInterval(timer);
+  timer = setInterval(refresh, 60000);
+})();
+</script>
 </body>
 </html>
